@@ -16482,17 +16482,34 @@ async def _ig_answer(thread: dict, message: dict, sender: str) -> str:
 
 
 async def _ig_loop(bot) -> None:
-    if not IG.ready():
+    """Poll Direct messages, and stay alive through a pause.
+
+    A configured channel is NOT the same as a working one, so this loop is only abandoned when
+    the channel is not configured at all. A pause (challenge, throttle, suspension) keeps the
+    loop running so /ig reset takes effect without a redeploy, and so the owner gets told once
+    per pause instead of the reason dying in a log nobody reads.
+    """
+    if not (IG.ENABLED and IG.USERNAME and IG.PASSWORD and IG.library_available()):
         log.info("instagram: off (%s)", IG.status()["why_off"] or "not configured")
         return
-    log.info("instagram: polling Direct every %ss as @%s (auto-reply %s)",
-             IG.POLL_S, IG.USERNAME, "ON" if IG.AUTOREPLY else "off")
+    log.info("instagram: polling Direct every %ss as @%s (auto-reply %s, proxy %s)",
+             IG.POLL_S, IG.USERNAME, "ON" if IG.AUTOREPLY else "off",
+             IG.redact_proxy(IG.PROXY) or "none")
+    if not IG.PROXY and IG.is_datacenter_host():
+        log.warning("instagram: this host is a datacenter egress and IG_PROXY is not set. "
+                    "Instagram pre-flags cloud IPs, so the login will be challenged. Set "
+                    "IG_PROXY to a residential/mobile proxy (see INSTAGRAM.md).")
     await asyncio.sleep(45)                 # a login storm at boot is what triggers a challenge
     while True:
         try:
-            n = await IG.poll_once(_ig_answer)
-            if n:
-                log.info("instagram: %d repl%s sent", n, "y" if n == 1 else "ies")
+            for _ in range(2):              # an alert can be raised by the poll below
+                alert = IG.pop_alert()
+                if alert:
+                    await _owner_notice(bot, alert)
+            if not IG.frozen()[0]:
+                n = await IG.poll_once(_ig_answer)
+                if n:
+                    log.info("instagram: %d repl%s sent", n, "y" if n == 1 else "ies")
         except Exception as e:  # noqa: BLE001
             log.warning("instagram: poll failed (%s)", str(e)[:160])
         await asyncio.sleep(max(120, IG.POLL_S))
@@ -16572,8 +16589,16 @@ async def cmd_ig(u: Update, c: ContextTypes.DEFAULT_TYPE) -> None:
     arg = (u.message.text or "").split(maxsplit=1)
     rest = (arg[1] if len(arg) > 1 else "").strip()
     s = IG.status()
+    if rest.lower() in ("reset", "clear", "unpause"):
+        IG.unfreeze()
+        await _send_plain(c.bot, chat_id,
+                          "✅ Pause cleared. The next poll will try one clean login.\n\n"
+                          "Before you do that: finish any check in the Instagram app, and if "
+                          "this host is a cloud server set IG_PROXY first - a datacenter IP "
+                          "gets challenged again within seconds.")
+        return
     if not rest or rest.lower() in ("status", "info"):
-        await _send_plain(c.bot, chat_id, "\n".join([
+        lines = [
             "📸 Instagram Direct",
             "state: " + ("READY" if s["ready"] else "OFF — " + (s["why_off"] or "?")),
             "account: " + ("@" + s["username"] if s["username"] else "(not set)")
@@ -16581,14 +16606,24 @@ async def cmd_ig(u: Update, c: ContextTypes.DEFAULT_TYPE) -> None:
             "auto-reply: " + ("ON" if s["autoreply"] else "off"),
             "replies today: " + str(s["replies_today"]) + "/" + str(s["daily_cap"])
             + " · total " + str(s["replied_total"]),
+            "proxy: " + (s["proxy"] or "none")
+            + (" · this host is a datacenter" if s["datacenter_host"] else ""),
             "poll: " + str(s["poll_s"]) + "s · session: " + os.path.basename(s["session_file"]),
-            ("last error: " + s["last_error"]) if s["last_error"] else "",
-            "",
-            "One DM: /ig dm username | text",
-            "",
-            "Note: this uses Instagram's private API (username + password). It breaks their "
-            "terms, and the account can be challenged or disabled.",
-        ]).strip())
+        ]
+        if s["frozen"]:
+            left = max(1, int((s["frozen_until"] - time.time()) / 60))
+            lines.append("⏸ paused: " + s["frozen_kind"] + " (" + str(left) + " min left)")
+            if s["frozen_reason"]:
+                lines.append("   " + s["frozen_reason"][:160])
+        if s["last_error"]:
+            lines.append("last error: " + s["last_error"])
+        lines += ["",
+                  "One DM: /ig dm username | text",
+                  "Clear a pause: /ig reset",
+                  "",
+                  "Note: private API (username + password). It breaks Instagram's terms, and "
+                  "the account can be challenged or disabled. See INSTAGRAM.md."]
+        await _send_plain(c.bot, chat_id, "\n".join(lines))
         return
     if rest.lower().startswith("dm"):
         body = rest[2:].strip()
@@ -16600,7 +16635,8 @@ async def cmd_ig(u: Update, c: ContextTypes.DEFAULT_TYPE) -> None:
         await _send_plain(c.bot, chat_id,
                           ("✅ Sent to @" + parts[0].lstrip("@")) if ok else ("❌ " + err))
         return
-    await _send_plain(c.bot, chat_id, "📸 /ig status · /ig dm username | text")
+    await _send_plain(c.bot, chat_id,
+                      "📸 /ig status · /ig dm username | text · /ig reset (clear a pause)")
 
 
 # ============================ PART 18: TELEGRAM CHANNELS ============================ Lab

@@ -120,8 +120,28 @@ SEND_PER_HOUR = _env_int("MAIL_SEND_PER_HOUR", 30, 1, 500)
 ALLOWED_SENDERS = [s.strip().lower().lstrip("@") for s in
                    (os.environ.get("MAIL_ALLOWED_SENDERS") or "").split(",") if s.strip()]
 STATE_KEEP_DAYS = _env_int("MAIL_STATE_KEEP_DAYS", 30, 1, 365)
-STATE_FILE = (os.environ.get("MAIL_STATE_FILE") or
-              os.path.join(_HERE, "avenor_mail_state.json"))
+def _usable_path(path: str, fallback_name: str) -> str:
+    """A path this process can actually write. A mounted Render Disk is the point of setting
+    MAIL_STATE_FILE, but a missing mount must not silently break the answered-id file - it falls back next to the
+    code and says so once."""
+    d = os.path.dirname(path) or "."
+    try:
+        os.makedirs(d, exist_ok=True)
+        probe = os.path.join(d, ".avenor-write-test")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("x")
+        os.remove(probe)
+        return path
+    except Exception as e:  # noqa: BLE001
+        fb = os.path.join(_HERE, fallback_name)
+        _log.warning("%s (%s) is not writable (%s) - using %s instead; this copy is lost "
+                     "on redeploy", "MAIL_STATE_FILE", path, str(e)[:60], fb)
+        return fb
+
+
+STATE_FILE = _usable_path(
+    os.environ.get("MAIL_STATE_FILE") or os.path.join(_HERE, "avenor_mail_state.json"),
+    "avenor_mail_state.json")
 
 OWN_ADDRESSES = {a.lower() for a in (MAIL_FROM, MAIL_SUPPORT, MAIL_SECURITY, MAIL_HELLO,
                                      MAIL_REPLY_TO) if a}

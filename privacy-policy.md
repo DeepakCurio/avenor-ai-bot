@@ -200,6 +200,7 @@ sent to an AI provider.
 | **Hosting provider** (e.g. Render) | Server logs, the JSON store on its disk | Running the service |
 | **Email host** (the mail provider for `avenor.is-cool.dev`) | Mail sent to and from the mailboxes | Delivering and storing the mail |
 | **Instagram (Meta)** | Direct messages to the operator's account | Reading and answering DMs, when that channel is on |
+| **Proxy provider** (only if `IG_PROXY` is set) | The Instagram traffic of the operator's own account | Routing that traffic through a residential address, because Instagram refuses cloud addresses |
 
 Your numeric account ID is stripped from the context before anything is sent to Groq or
 Pollinations. Web lookups send your question text, never your account details, to public sources:

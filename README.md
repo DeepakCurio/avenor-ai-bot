@@ -245,7 +245,9 @@ Optional, only if you use that feature:
 | `MAIL_ENABLED` + `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS` | The bot can send email (From `no-reply@`, Reply-To `support@`) |
 | `MAIL_RECEIVE` + `IMAP_HOST`/`IMAP_USER`/`IMAP_PASS` | The bot reads a mailbox and answers it |
 | `MAIL_AUTOREPLY` | Answer automatically instead of only telling the owner (**off** by default) |
-| `IG_ENABLED` + `IG_USERNAME`/`IG_PASSWORD` | Instagram Direct. **Unofficial private API** — read [`ig_dm.py`](ig_dm.py) first |
+| `IG_ENABLED` + `IG_USERNAME`/`IG_PASSWORD` | Instagram Direct. **Unofficial private API** — read [`INSTAGRAM.md`](INSTAGRAM.md) first |
+| `IG_PROXY` | Residential/mobile proxy for the Instagram account. Without it a cloud host is challenged on the first login |
+| `IG_SESSION_FILE` | Where the Instagram session lives — put it on a Render Disk, or every deploy re-logs in |
 
 Everything else — model chain, effort budgets, spam thresholds, memory limits, Discord behaviour —
 has a working default in the code. Setting a variable is how you *change* a default, never how you make
@@ -646,6 +648,7 @@ avenor-ai-bot/
 ├── mailer.py                 Email channel: SMTP send + IMAP read, loop and cap guards
 ├── ig_dm.py                  Instagram Direct: username+password login, one reply per DM
 ├── tests/                    stdlib unittest: mail parsing, loop guards, caps, SMTP wire
+├── INSTAGRAM.md              Why the Instagram login breaks, and the ban/suspension playbook
 ├── watermark.py              Avenor's badge over the Pollinations lockup
 ├── assets/
 │   ├── avenor-hero.png       README hero
@@ -657,7 +660,7 @@ avenor-ai-bot/
 ├── requirements.txt          Dependencies, each pin with the reason it is pinned
 ├── .env.example              Environment template (a template — the bot reads the real env)
 ├── render.yaml               One-click Render Blueprint
-├── privacy-policy.md, TERMS.md, LICENSE, README.md
+├── privacy-policy.md, TERMS.md, INSTAGRAM.md, LICENSE, README.md
 ```
 
 **Decision: `bot.py` stays one deployable file.** Measured, not assumed:

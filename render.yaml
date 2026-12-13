@@ -106,3 +106,16 @@ services:
         sync: false
       - key: IG_PASSWORD
         sync: false
+      # REQUIRED in practice: Instagram pre-flags this host's egress range, so a login from
+      # here is challenged within seconds. Put a residential/mobile proxy here. Without it the
+      # bot refuses to log in and says so instead of burning the account's login history.
+      - key: IG_PROXY
+        sync: false
+      - key: IG_ALLOW_DATACENTER_LOGIN
+        value: "false"
+      # A Render Disk at /var/data keeps the session across deploys; without it every deploy
+      # looks like a new phone from a new IP, which is exactly what gets challenged.
+      - key: IG_SESSION_FILE
+        value: /var/data/avenor_ig_session.json
+      - key: IG_STATE_FILE
+        value: /var/data/avenor_ig_state.json

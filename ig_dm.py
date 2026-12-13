@@ -63,10 +63,41 @@ PASSWORD = os.environ.get("IG_PASSWORD") or ""
 # reports "needs a code" instead of looping.
 TOTP_SEED = (os.environ.get("IG_TOTP_SEED") or "").strip()
 # The session file holds cookies and device ids: treat it as a secret, keep it off git.
-SESSION_FILE = (os.environ.get("IG_SESSION_FILE") or
-                os.path.join(_HERE, "avenor_ig_session.json"))
-STATE_FILE = (os.environ.get("IG_STATE_FILE") or
-              os.path.join(_HERE, "avenor_ig_state.json"))
+def _usable_path(path: str, fallback_name: str) -> str:
+    """A path this process can actually write. A mounted Render Disk is the point of setting
+    IG_SESSION_FILE, but a missing mount must not silently break the session - it falls back next to the
+    code and says so once."""
+    d = os.path.dirname(path) or "."
+    try:
+        os.makedirs(d, exist_ok=True)
+        probe = os.path.join(d, ".avenor-write-test")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("x")
+        os.remove(probe)
+        return path
+    except Exception as e:  # noqa: BLE001
+        fb = os.path.join(_HERE, fallback_name)
+        _log.warning("%s (%s) is not writable (%s) - using %s instead; this copy is lost "
+                     "on redeploy", "IG_SESSION_FILE", path, str(e)[:60], fb)
+        return fb
+
+
+SESSION_FILE = _usable_path(
+    os.environ.get("IG_SESSION_FILE") or os.path.join(_HERE, "avenor_ig_session.json"),
+    "avenor_ig_session.json")
+STATE_FILE = _usable_path(
+    os.environ.get("IG_STATE_FILE") or os.path.join(_HERE, "avenor_ig_state.json"),
+    "avenor_ig_state.json")
+
+# A residential/mobile proxy. THIS IS THE DIFFERENCE BETWEEN WORKING AND NOT: Instagram
+# pre-flags the egress ranges of every big cloud (AWS, GCP, Azure, Hetzner, DigitalOcean), so a
+# login from a hosting provider is challenged within seconds - the IP is the problem, not the
+# password. One stable proxy per account, pinned, never rotated per request.
+# Shape: http://user:pass@host:port , https://... or socks5h://user:pass@host:port
+PROXY = (os.environ.get("IG_PROXY") or "").strip()
+# Escape hatch for someone who knows what they are doing (a home VPS on a residential line
+# does not need it; a cloud host does and will almost certainly be challenged).
+ALLOW_DATACENTER = _env_bool("IG_ALLOW_DATACENTER_LOGIN", False)
 
 POLL_S = _env_int("IG_POLL_S", 600, 120, 86400)
 THREADS_SCAN = _env_int("IG_THREADS_SCAN", 10, 1, 40)
@@ -77,13 +108,169 @@ PER_THREAD_DAY = _env_int("IG_PER_THREAD_DAY", 3, 0, 20)
 MIN_CHARS = _env_int("IG_MIN_CHARS", 2, 1, 50)
 STATE_KEEP_DAYS = _env_int("IG_STATE_KEEP_DAYS", 30, 1, 365)
 
+# How long each answer from Instagram parks the channel, and what the owner has to do. These
+# are not guesses: instagrapi's own example handler freezes 12 h on FeedbackRequired and 1 h on
+# PleaseWaitFewMinutes, and the docs say a challenge is resolved by a person, not by a retry.
+#   kind            -> (hours, what a person must do)
+# 0 hours means "until the owner clears it": nothing automated will fix a suspension.
+_FREEZE_RULES = {
+    "suspended": (0, "Account suspended. Open the Instagram app, log in, tap Disagree with the "
+                     "decision and appeal. Nothing here will retry until you clear it with "
+                     "/ig reset - repeated logins during a suspension make it permanent."),
+    "challenge": (6, "Instagram wants the owner to prove it is them. Open the Instagram app, "
+                     "approve the login/security check, then run /ig reset. Do NOT restart the "
+                     "service repeatedly - every attempt while a check is open counts against "
+                     "the account."),
+    "twofactor": (6, "The account has 2FA. Set IG_TOTP_SEED (base32) and install pyotp, or "
+                     "turn 2FA off for this account, then /ig reset."),
+    "badpassword": (3, "Instagram refused the password. Check IG_USERNAME/IG_PASSWORD in Render "
+                       "(app password, no spaces). A password that works in the browser but "
+                       "fails here usually means the IP is distrusted - set IG_PROXY."),
+    "throttled": (1, "Instagram asked to slow down (PleaseWaitFewMinutes). Paused for an hour. "
+                     "If it keeps happening, the proxy or the IP is the problem."),
+    "ratelimit": (1, "Rate limited by Instagram. Paused for an hour and the send rate is too "
+                     "high for this account."),
+    "feedback": (12, "Instagram blocked an action on this account (FeedbackRequired). Frozen "
+                     "for 12 hours - do not repeat the same action."),
+    "proxyblocked": (6, "Instagram blocked the proxy address. Change IG_PROXY to a different "
+                        "residential IP, then /ig reset."),
+    "loginrequired": (0, "The saved session expired. Set a proxy and run /ig reset so the bot "
+                         "can log in once, cleanly."),
+    "other": (2, "Login failed for an unclassified reason - the exact error is in the log."),
+}
+
 _LOCK = threading.RLock()
 _STATE = None
+_ALERT = ""          # one owner-facing message, consumed by the bot's loop
 _CLIENT = None
 _LOGIN_ERROR = ""
 _LOGIN_TRIED = False
 _LAST_ERROR = ""
 _OWN_ID = 0
+
+
+# ============================ proxy + freeze ============================
+# Hosts that are, by definition, a datacenter egress. Checked from the environment the platform
+# already sets, so this costs no network call and no DNS lookup.
+_DC_ENV = ("RENDER", "RENDER_SERVICE_ID", "FLY_APP_NAME", "AWS_EXECUTION_ENV", "K_SERVICE",
+           "DYNO", "VERCEL", "RAILWAY_ENVIRONMENT", "HEROKU_APP_ID")
+
+
+def is_datacenter_host() -> bool:
+    """True when this process is almost certainly not on a residential connection."""
+    return any(os.environ.get(k) for k in _DC_ENV)
+
+
+def redact_proxy(url: str) -> str:
+    """socks5h://user:pass@host:1080 -> socks5h://user:***@host:1080 (for logs and /ig)."""
+    u = (url or "").strip()
+    if not u:
+        return ""
+    if "@" not in u:
+        return u
+    head, _, tail = u.rpartition("@")
+    scheme, sep, creds = head.partition("://")
+    if not sep:
+        return "***@" + tail
+    user = creds.split(":", 1)[0]
+    return scheme + "://" + user + ":***@" + tail
+
+
+def proxy_ok() -> bool:
+    """A proxy URL must carry a scheme and a host:port."""
+    u = PROXY
+    if not u:
+        return False
+    return bool(re.match(r"^(https?|socks5h?|socks4)://[^\s/@]+(:[^\s/@]*)?@[^\s/:]+:\d{2,5}$", u)
+                or re.match(r"^(https?|socks5h?|socks4)://[^\s/:]+:\d{2,5}$", u))
+
+
+def frozen() -> tuple:
+    """(True, until_ts, kind, reason) while the channel is parked. Survives a restart."""
+    f = _load_state().get("freeze") or {}
+    try:
+        until = int(f.get("until", 0) or 0)
+    except (TypeError, ValueError):
+        until = 0
+    if until > time.time():
+        return True, until, str(f.get("kind", "")), str(f.get("reason", ""))
+    return False, 0, "", ""
+
+
+def freeze(kind: str, reason: str) -> None:
+    """Park the channel and remember WHY, on disk, so a redeploy cannot retry the login."""
+    global _ALERT, _LAST_ERROR, _LOGIN_ERROR
+    hours, action = _FREEZE_RULES.get(kind, _FREEZE_RULES["other"])
+    seconds = int(hours * 3600) if hours else 30 * 86400
+    with _LOCK:
+        st = _load_state()
+        st["freeze"] = {"until": int(time.time() + seconds), "kind": kind,
+                        "reason": (reason or "")[:300], "at": int(time.time())}
+        _LAST_ERROR = (kind + ": " + (reason or ""))[:200]
+        if kind in ("challenge", "twofactor", "badpassword", "suspended", "proxyblocked"):
+            _LOGIN_ERROR = _LAST_ERROR
+        _ALERT = ("📸 Instagram paused (" + kind + ")\n" + (reason or "")[:200] + "\n\n"
+                  + action)
+    _save_state()
+    _log.error("instagram: frozen as %s for %s - %s", kind,
+               (str(hours) + "h") if hours else "until /ig reset", action)
+
+
+def unfreeze() -> None:
+    """Owner cleared the pause. Also forgets the in-process login failure."""
+    global _ALERT, _LOGIN_ERROR, _LOGIN_TRIED, _CLIENT
+    with _LOCK:
+        st = _load_state()
+        st["freeze"] = {}
+        _ALERT, _LOGIN_ERROR, _LOGIN_TRIED, _CLIENT = "", "", False, None
+    _save_state()
+    _log.info("instagram: pause cleared by the owner")
+
+
+def pop_alert() -> str:
+    """The owner-facing message for the freeze that just happened, once."""
+    global _ALERT
+    with _LOCK:
+        msg, _ALERT = _ALERT, ""
+    return msg
+
+
+def classify(exc) -> str:
+    """instagrapi exception -> one of _FREEZE_RULES. Matched by class NAME on purpose: it keeps
+    working if the library moves a class, and it needs no import at module load."""
+    name = type(exc).__name__
+    table = {
+        "AccountSuspended": "suspended",
+        "ChallengeRequired": "challenge",
+        "SelectContactPointRecoveryForm": "challenge",
+        "RecaptchaChallengeForm": "challenge",
+        "TwoFactorRequired": "twofactor",
+        "BadPassword": "badpassword",
+        "BadCredentials": "badpassword",
+        "PleaseWaitFewMinutes": "throttled",
+        "RateLimitError": "ratelimit",
+        "ClientThrottledError": "ratelimit",
+        "FeedbackRequired": "feedback",
+        "ProxyAddressIsBlocked": "proxyblocked",
+        "SentryBlock": "proxyblocked",
+        "LoginRequired": "loginrequired",
+    }
+    return table.get(name, "other")
+
+
+def blocked_reason() -> str:
+    """Why a login must not even be attempted right now. Empty means it may be."""
+    is_frozen, until, kind, _ = frozen()
+    if is_frozen:
+        left = max(1, int((until - time.time()) / 60))
+        return "paused (" + (kind or "frozen") + ", " + str(left) + " min left, /ig reset)"
+    if not PROXY and is_datacenter_host() and not ALLOW_DATACENTER:
+        return ("no IG_PROXY on a datacenter host - Instagram pre-flags cloud IPs and will "
+                "challenge this login. Set IG_PROXY (residential/mobile) or, if you accept "
+                "the risk, IG_ALLOW_DATACENTER_LOGIN=true")
+    if PROXY and not proxy_ok():
+        return "IG_PROXY is not a valid proxy URL (scheme://user:pass@host:port)"
+    return ""
 
 
 # ============================ readiness ============================
@@ -98,9 +285,10 @@ def library_available() -> bool:
 
 
 def ready() -> bool:
-    """Configured AND usable. A failed login is not "ready": the process will never retry it,
-    so every caller and /ig must see off + the reason instead of a channel that looks fine."""
-    if _LOGIN_ERROR:
+    """Configured AND usable. A failed login, a pause or a datacenter egress without a proxy is
+    not "ready": every caller and /ig must see off + the reason, never a channel that looks
+    fine and then burns the account's login history."""
+    if _LOGIN_ERROR or blocked_reason():
         return False
     return bool(ENABLED and USERNAME and PASSWORD and library_available())
 
@@ -115,7 +303,10 @@ def status() -> dict:
         why = "instagrapi is not installed"
     elif _LOGIN_ERROR:
         why = "login failed: " + _LOGIN_ERROR
+    else:
+        why = blocked_reason()
     st = _load_state()
+    is_frozen, until, kind, freason = frozen()
     return {
         "enabled": ENABLED,
         "ready": ready(),
@@ -129,6 +320,15 @@ def status() -> dict:
         "why_off": why,
         "last_error": _LAST_ERROR,
         "session_file": SESSION_FILE,
+        "state_file": STATE_FILE,
+        "proxy": redact_proxy(PROXY),
+        "proxy_ok": proxy_ok() if PROXY else False,
+        "datacenter_host": is_datacenter_host(),
+        "allow_datacenter": ALLOW_DATACENTER,
+        "frozen": is_frozen,
+        "frozen_kind": kind,
+        "frozen_until": until,
+        "frozen_reason": freason,
     }
 
 
@@ -139,6 +339,7 @@ def status_line() -> str:
     if s["username"]:
         bits.append("@" + s["username"])
     bits.append("replies today " + str(s["replies_today"]) + "/" + str(s["daily_cap"]))
+    bits.append("proxy " + (s["proxy"] or "none"))
     if s["why_off"]:
         bits.append("off: " + s["why_off"])
     if s["last_error"]:
@@ -152,7 +353,7 @@ def _load_state() -> dict:
     with _LOCK:
         if _STATE is not None:
             return _STATE
-        st = {"seen": {}, "replies": {}, "replied": 0, "updated": 0}
+        st = {"seen": {}, "replies": {}, "replied": 0, "updated": 0, "freeze": {}}
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
                 raw = json.load(f) or {}
@@ -305,11 +506,22 @@ def _login_sync():
     from instagrapi import Client  # imported here so a missing package never breaks boot
 
     cl = Client()
+    # The proxy goes on BEFORE anything else. A session is fingerprinted together with the IP it
+    # was created on, so logging in through a different address than the saved session makes
+    # Instagram treat it as a stranger holding the cookies.
+    if PROXY:
+        try:
+            cl.set_proxy(PROXY)
+            _log.info("instagram: using proxy %s", redact_proxy(PROXY))
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError("IG_PROXY could not be applied: " + str(e)[:120])
     # Reuse the saved session when there is one: every fresh login is a fresh chance for
     # Instagram to ask for a challenge, and repeated logins are what get accounts flagged.
     if os.path.exists(SESSION_FILE):
         try:
             cl.load_settings(SESSION_FILE)
+            if PROXY:
+                cl.set_proxy(PROXY)     # load_settings replaces the session; re-apply
             _log.info("instagram: session loaded from %s", os.path.basename(SESSION_FILE))
         except Exception as e:  # noqa: BLE001
             _log.warning("instagram: session file unusable (%s) - logging in fresh",
@@ -338,9 +550,13 @@ def _login_sync():
 
 async def ensure_client():
     """The logged-in Client, or None with _LOGIN_ERROR set. Never retries in one process."""
-    global _LOGIN_ERROR, _LOGIN_TRIED, _LAST_ERROR
+    global _LOGIN_TRIED
     if _CLIENT is not None:
         return _CLIENT
+    why = blocked_reason()
+    if why:
+        _log.info("instagram: not logging in - %s", why)
+        return None
     if not ready():
         return None
     if _LOGIN_TRIED:
@@ -349,14 +565,10 @@ async def ensure_client():
     try:
         return await asyncio.to_thread(_login_sync)
     except Exception as e:  # noqa: BLE001
-        name = type(e).__name__
-        _LOGIN_ERROR = name + ": " + str(e)[:120]
-        _LAST_ERROR = _LOGIN_ERROR
-        # Deliberately loud: a login failure needs a person, not a retry loop.
-        _log.error("instagram: login failed (%s). Auto-reply stays OFF for this process. "
-                   "Common causes: wrong password, a 2FA code needed, or Instagram asking "
-                   "for a challenge in the app - open Instagram, approve the login, then "
-                   "restart the service.", _LOGIN_ERROR)
+        # One attempt, then a persistent pause with the exact next step for the owner. This is
+        # the whole ban defence: Instagram reads repeated failed logins as an attack on the
+        # account, and a Render redeploy would otherwise replay that login every deploy.
+        freeze(classify(e), type(e).__name__ + ": " + str(e)[:160])
         return None
 
 
@@ -381,6 +593,8 @@ async def poll_once(on_message) -> int:
         return 0
     cl = await ensure_client()
     if cl is None:
+        return 0
+    if frozen()[0]:
         return 0
     try:
         threads = await asyncio.to_thread(_fetch_sync, cl, THREADS_SCAN)
@@ -431,6 +645,8 @@ async def send_dm(username: str, text: str) -> tuple:
     global _LAST_ERROR
     if not ready():
         return False, status()["why_off"] or "instagram is off"
+    if frozen()[0]:
+        return False, "instagram is paused: " + frozen()[3][:120]
     cl = await ensure_client()
     if cl is None:
         return False, _LOGIN_ERROR or "not logged in"
@@ -442,5 +658,8 @@ async def send_dm(username: str, text: str) -> tuple:
         await asyncio.to_thread(cl.direct_send, body, user_ids=[uid])
     except Exception as e:  # noqa: BLE001
         _LAST_ERROR = type(e).__name__ + ": " + str(e)[:140]
+        kind = classify(e)
+        if kind != "other":
+            freeze(kind, _LAST_ERROR)      # a blocked send is a signal about the whole account
         return False, _LAST_ERROR
     return True, ""

@@ -12,6 +12,7 @@ Run: python3 -m unittest discover -s tests -t .
 
 import json
 import os
+import time
 import sys
 import tempfile
 import unittest
@@ -147,6 +148,139 @@ class BudgetTests(unittest.TestCase):
 
     def test_state_file_has_no_password(self):
         ig_dm.note_reply("T1")
+        with open(ig_dm.STATE_FILE, encoding="utf-8") as f:
+            blob = f.read()
+        json.loads(blob)
+        if ig_dm.PASSWORD:
+            self.assertNotIn(ig_dm.PASSWORD, blob)
+
+
+class ProxyAndFreezeTests(unittest.TestCase):
+    """The ban defence: never retry a login Instagram already refused, and never try one from a
+    cloud IP without saying so first."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._old = (ig_dm.STATE_FILE, ig_dm._STATE, ig_dm.PROXY, ig_dm.ALLOW_DATACENTER,
+                     ig_dm._ALERT, ig_dm._LOGIN_ERROR, ig_dm.ENABLED, ig_dm.USERNAME,
+                     ig_dm.PASSWORD, ig_dm.library_available)
+        ig_dm.STATE_FILE = os.path.join(self.tmp, "ig.json")
+        ig_dm._STATE = None
+        ig_dm._ALERT = ""
+        ig_dm._LOGIN_ERROR = ""
+        ig_dm.ENABLED, ig_dm.USERNAME, ig_dm.PASSWORD = True, "avenor.ai", "pw"
+        ig_dm.library_available = lambda: True
+        ig_dm.PROXY = ""
+        ig_dm.ALLOW_DATACENTER = False
+
+    def tearDown(self):
+        (ig_dm.STATE_FILE, ig_dm._STATE, ig_dm.PROXY, ig_dm.ALLOW_DATACENTER,
+         ig_dm._ALERT, ig_dm._LOGIN_ERROR, ig_dm.ENABLED, ig_dm.USERNAME,
+         ig_dm.PASSWORD, ig_dm.library_available) = self._old
+
+    # ---- proxy ----
+    def test_proxy_password_is_never_shown(self):
+        url = "socks5h://deepak:s3cr3t@proxy.example.com:1080"
+        shown = ig_dm.redact_proxy(url)
+        self.assertNotIn("s3cr3t", shown)
+        self.assertIn("proxy.example.com:1080", shown)
+        self.assertIn("deepak", shown)
+
+    def test_proxy_url_validation(self):
+        ig_dm.PROXY = "http://user:pass@proxy.example.com:8000"
+        self.assertTrue(ig_dm.proxy_ok())
+        ig_dm.PROXY = "socks5h://proxy.example.com:1080"
+        self.assertTrue(ig_dm.proxy_ok())
+        for bad in ("proxy.example.com:1080", "http://proxy.example.com",
+                    "http://proxy.example.com:port", ""):
+            ig_dm.PROXY = bad
+            self.assertFalse(ig_dm.proxy_ok(), bad)
+
+    # ---- datacenter guard ----
+    def test_datacenter_without_proxy_refuses_to_log_in(self):
+        old_env = os.environ.get("RENDER")
+        os.environ["RENDER"] = "true"
+        try:
+            why = ig_dm.blocked_reason()
+            self.assertIn("IG_PROXY", why)
+            self.assertFalse(ig_dm.ready())
+        finally:
+            if old_env is None:
+                os.environ.pop("RENDER", None)
+            else:
+                os.environ["RENDER"] = old_env
+
+    def test_datacenter_with_a_proxy_is_allowed(self):
+        old_env = os.environ.get("RENDER")
+        os.environ["RENDER"] = "true"
+        try:
+            ig_dm.PROXY = "http://user:pass@residential.example.com:8000"
+            self.assertEqual(ig_dm.blocked_reason(), "")
+            self.assertTrue(ig_dm.ready())
+        finally:
+            if old_env is None:
+                os.environ.pop("RENDER", None)
+            else:
+                os.environ["RENDER"] = old_env
+
+    def test_explicit_opt_in_allows_a_datacenter_login(self):
+        old_env = os.environ.get("RENDER")
+        os.environ["RENDER"] = "true"
+        try:
+            ig_dm.ALLOW_DATACENTER = True
+            self.assertEqual(ig_dm.blocked_reason(), "")
+        finally:
+            if old_env is None:
+                os.environ.pop("RENDER", None)
+            else:
+                os.environ["RENDER"] = old_env
+
+    # ---- freeze ----
+    def test_every_instagrapi_error_maps_to_a_pause_with_advice(self):
+        table = {"AccountSuspended": "suspended", "ChallengeRequired": "challenge",
+                 "TwoFactorRequired": "twofactor", "BadPassword": "badpassword",
+                 "PleaseWaitFewMinutes": "throttled", "RateLimitError": "ratelimit",
+                 "FeedbackRequired": "feedback", "ProxyAddressIsBlocked": "proxyblocked",
+                 "SentryBlock": "proxyblocked", "LoginRequired": "loginrequired"}
+        for cls_name, kind in table.items():
+            exc = type(cls_name, (Exception,), {})("boom")
+            self.assertEqual(ig_dm.classify(exc), kind, cls_name)
+            hours, action = ig_dm._FREEZE_RULES[kind]
+            self.assertTrue(action, cls_name)
+        self.assertEqual(ig_dm.classify(ValueError("x")), "other")
+
+    def test_a_freeze_survives_a_restart(self):
+        ig_dm.freeze("challenge", "ChallengeRequired: challenge_required")
+        ig_dm._STATE = None                       # a redeploy: state comes back off disk
+        is_frozen, until, kind, reason = ig_dm.frozen()
+        self.assertTrue(is_frozen)
+        self.assertEqual(kind, "challenge")
+        self.assertIn("challenge_required", reason)
+        self.assertFalse(ig_dm.ready())
+        self.assertIn("paused", ig_dm.blocked_reason())
+
+    def test_a_suspension_is_not_retried_on_a_timer(self):
+        ig_dm.freeze("suspended", "AccountSuspended: your account has been suspended")
+        is_frozen, until, kind, _ = ig_dm.frozen()
+        self.assertTrue(is_frozen)
+        self.assertGreater(until - time.time(), 29 * 86400)
+
+    def test_owner_gets_one_alert_per_freeze(self):
+        ig_dm.freeze("throttled", "PleaseWaitFewMinutes")
+        first = ig_dm.pop_alert()
+        self.assertIn("Instagram paused", first)
+        self.assertIn("slow down", first)
+        self.assertEqual(ig_dm.pop_alert(), "")
+
+    def test_reset_clears_the_pause(self):
+        ig_dm.freeze("badpassword", "BadPassword")
+        ig_dm.unfreeze()
+        self.assertFalse(ig_dm.frozen()[0])
+        self.assertEqual(ig_dm.pop_alert(), "")
+        self.assertNotIn("paused", ig_dm.blocked_reason())
+
+    def test_state_file_never_holds_the_password(self):
+        ig_dm.freeze("challenge", "x")
         with open(ig_dm.STATE_FILE, encoding="utf-8") as f:
             blob = f.read()
         json.loads(blob)
