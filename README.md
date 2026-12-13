@@ -649,6 +649,7 @@ avenor-ai-bot/
 ├── ig_dm.py                  Instagram Direct: username+password login, one reply per DM
 ├── tests/                    stdlib unittest: mail parsing, loop guards, caps, SMTP wire
 ├── INSTAGRAM.md              Why the Instagram login breaks, and the ban/suspension playbook
+├── IG_PROXY_SETUP.md         Buying and wiring the residential proxy, step by step
 ├── watermark.py              Avenor's badge over the Pollinations lockup
 ├── assets/
 │   ├── avenor-hero.png       README hero
