@@ -277,6 +277,25 @@ class StateAndCapTests(unittest.TestCase):
         json.loads(blob)                          # and it is valid JSON
 
 
+class DerivedSwitchTests(unittest.TestCase):
+    def test_sending_follows_smtp_credentials(self):
+        os.environ.pop("MAIL_TEST_SWITCH", None)
+        self.assertTrue(mailer._auto_switch("MAIL_TEST_SWITCH", "host", "user", "pass"))
+        self.assertFalse(mailer._auto_switch("MAIL_TEST_SWITCH", "host", "user", ""))
+
+    def test_reading_follows_imap_credentials(self):
+        os.environ.pop("MAIL_TEST_SWITCH", None)
+        self.assertTrue(mailer._auto_switch("MAIL_TEST_SWITCH", "imap", "u", "p"))
+        self.assertFalse(mailer._auto_switch("MAIL_TEST_SWITCH", "", "u", "p"))
+
+    def test_an_explicit_off_wins(self):
+        os.environ["MAIL_TEST_SWITCH"] = "false"
+        try:
+            self.assertFalse(mailer._auto_switch("MAIL_TEST_SWITCH", "host", "u", "p"))
+        finally:
+            os.environ.pop("MAIL_TEST_SWITCH", None)
+
+
 class StatusTests(unittest.TestCase):
     def test_status_has_no_secret(self):
         s = mailer.status()

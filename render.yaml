@@ -66,56 +66,28 @@ services:
         value: "14400"
       - key: CHANNEL_NUDGE_TTL
         value: "600"
-      # --- email channel (optional). MAIL_ENABLED with no SMTP_HOST below reports
-      # "off" everywhere instead of failing: /mail, /diag and the boot log say why. ---
-      - key: MAIL_ENABLED
-        value: "true"
-      - key: MAIL_RECEIVE
-        value: "true"
-      # Auto-answer is a separate switch: set it to "false" to read mail and only
-      # notify the owner.
-      - key: MAIL_AUTOREPLY
-        value: "true"
+      # --- email channel. Switches are derived from these, so there is nothing else to set:
+      # SMTP_* present = sending on, IMAP_* present = the inbox is read, auto-reply follows
+      # the inbox. Add MAIL_AUTOREPLY=false to read mail without answering it. ---
       - key: SMTP_HOST
         sync: false
-      - key: SMTP_PORT
-        value: "587"
-      - key: SMTP_TLS
-        value: starttls
       - key: SMTP_USER
         sync: false
       - key: SMTP_PASS
         sync: false
       - key: IMAP_HOST
         sync: false
-      - key: IMAP_PORT
-        value: "993"
       - key: IMAP_USER
         sync: false
       - key: IMAP_PASS
         sync: false
-      # --- Instagram Direct (optional, unofficial private API - read ig_dm.py) ---
-      # ON, as asked. With IG_USERNAME/IG_PASSWORD empty or wrong the bot makes ONE login
-      # attempt per process, logs the reason and then stays quiet - it does not retry, because
-      # a retry loop is what turns a challenge into a disabled account. /ig shows the state.
-      - key: IG_ENABLED
-        value: "true"
-      - key: IG_AUTOREPLY
-        value: "true"
+      # --- Instagram Direct (unofficial private API - read INSTAGRAM.md) ---
+      # IG_PROXY is the one that decides whether this works at all: this host's egress is a
+      # datacenter range and Instagram challenges those on sight. Without it the bot refuses
+      # to log in and says so, instead of spending the account's login history.
       - key: IG_USERNAME
         sync: false
       - key: IG_PASSWORD
         sync: false
-      # REQUIRED in practice: Instagram pre-flags this host's egress range, so a login from
-      # here is challenged within seconds. Put a residential/mobile proxy here. Without it the
-      # bot refuses to log in and says so instead of burning the account's login history.
       - key: IG_PROXY
         sync: false
-      - key: IG_ALLOW_DATACENTER_LOGIN
-        value: "false"
-      # A Render Disk at /var/data keeps the session across deploys; without it every deploy
-      # looks like a new phone from a new IP, which is exactly what gets challenged.
-      - key: IG_SESSION_FILE
-        value: /var/data/avenor_ig_session.json
-      - key: IG_STATE_FILE
-        value: /var/data/avenor_ig_state.json

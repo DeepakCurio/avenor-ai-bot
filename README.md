@@ -242,12 +242,12 @@ Optional, only if you use that feature:
 | `YOUTUBE_API_KEY` | YouTube **comments** (metadata already works without a key) |
 | `POLLINATIONS_TEXT_ENABLED` | Last-resort text provider. **Off by default**: it sends user text to a third party |
 | `CHANNEL_POST_CLUB` | Also copy a Lab→Feed notice into the Club group |
-| `MAIL_ENABLED` + `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS` | The bot can send email (From `no-reply@`, Reply-To `support@`) |
-| `MAIL_RECEIVE` + `IMAP_HOST`/`IMAP_USER`/`IMAP_PASS` | The bot reads a mailbox and answers it |
-| `MAIL_AUTOREPLY` | Answer automatically instead of only telling the owner (**off** by default) |
-| `IG_ENABLED` + `IG_USERNAME`/`IG_PASSWORD` | Instagram Direct. **Unofficial private API** — read [`INSTAGRAM.md`](INSTAGRAM.md) first |
+| `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS` | The bot can send email (From `no-reply@`, Reply-To `support@`). Sending switches on by itself once these exist |
+| `IMAP_HOST`/`IMAP_USER`/`IMAP_PASS` | The bot reads a mailbox. Reading and auto-reply switch on by themselves |
+| `MAIL_AUTOREPLY=false` | Read mail and only tell the owner, without answering it |
+| `IG_USERNAME`/`IG_PASSWORD` | Instagram Direct. **Unofficial private API** — read [`INSTAGRAM.md`](INSTAGRAM.md) first. The channel switches on by itself once these exist |
 | `IG_PROXY` | Residential/mobile proxy for the Instagram account. Without it a cloud host is challenged on the first login |
-| `IG_SESSION_FILE` | Where the Instagram session lives — put it on a Render Disk, or every deploy re-logs in |
+| `IG_PROXY` | Residential/mobile proxy — without it a cloud host is challenged on the first login |
 
 Everything else — model chain, effort budgets, spam thresholds, memory limits, Discord behaviour —
 has a working default in the code. Setting a variable is how you *change* a default, never how you make

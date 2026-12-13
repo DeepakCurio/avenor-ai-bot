@@ -73,12 +73,6 @@ def _env_int(name: str, default: int, lo: int = 0, hi: int = 10 ** 6) -> int:
         return default
 
 
-# ---- switches ---------------------------------------------------------------------------
-ENABLED = _env_bool("MAIL_ENABLED", False)
-# Receive is a separate opt-in: sending is harmless, reading someone's inbox is not.
-RECEIVE = _env_bool("MAIL_RECEIVE", False)
-AUTOREPLY = _env_bool("MAIL_AUTOREPLY", False)
-
 # ---- the four addresses ------------------------------------------------------------------
 MAIL_FROM = (os.environ.get("MAIL_FROM") or ("no-reply@" + DOMAIN)).strip()
 MAIL_FROM_NAME = (os.environ.get("MAIL_FROM_NAME") or "Avenor AI").strip()
@@ -105,6 +99,43 @@ IMAP_PORT = _env_int("IMAP_PORT", 993, 1, 65535)
 IMAP_USER = (os.environ.get("IMAP_USER") or "").strip()
 IMAP_PASS = os.environ.get("IMAP_PASS") or ""
 IMAP_MAILBOX = (os.environ.get("IMAP_MAILBOX") or "INBOX").strip()
+def _auto_switch(name: str, *required: str) -> bool:
+    """A channel is ON when its credentials are present, unless the env says otherwise.
+
+    This is the whole point of a switch that is not in render.yaml: nine secrets are already
+    unavoidable, and asking the operator to also flip IG_ENABLED / MAIL_ENABLED by hand is one
+    more thing to forget. Setting the credentials IS the intent. An explicit `false` still wins,
+    and that is the only way to run with credentials configured but the channel idle.
+    """
+    raw = (os.environ.get(name) or "").strip().lower()
+    if raw:
+        return raw not in ("0", "false", "no", "off")
+    return all(bool((r or "").strip()) for r in required)
+
+
+def _data_dir() -> str:
+    """Where the session and state files go.
+
+    /var/data is a mounted Render Disk: persistent, and the only place a redeploy cannot wipe.
+    Detected instead of configured, so a disk that is added later starts working with no env
+    change, and a service without one keeps working next to the code.
+    """
+    d = "/var/data"
+    try:
+        if os.path.isdir(d) and os.access(d, os.W_OK):
+            return d
+    except Exception:  # noqa: BLE001
+        pass
+    return _HERE
+
+
+# ---- switches: derived, so render.yaml does not need them --------------------------------
+# Send is on when SMTP is configured; read is on when IMAP is; auto-reply follows the inbox.
+# An explicit MAIL_AUTOREPLY=false is how you read mail and only notify the owner.
+ENABLED = _auto_switch("MAIL_ENABLED", SMTP_HOST, SMTP_USER, SMTP_PASS)
+RECEIVE = _auto_switch("MAIL_RECEIVE", IMAP_HOST, IMAP_USER, IMAP_PASS)
+AUTOREPLY = _auto_switch("MAIL_AUTOREPLY", IMAP_HOST, IMAP_USER, IMAP_PASS)
+
 IMAP_TIMEOUT = _env_int("IMAP_TIMEOUT", 30, 5, 180)
 MAIL_POLL_S = _env_int("MAIL_POLL_S", 180, 60, 86400)
 
@@ -140,7 +171,7 @@ def _usable_path(path: str, fallback_name: str) -> str:
 
 
 STATE_FILE = _usable_path(
-    os.environ.get("MAIL_STATE_FILE") or os.path.join(_HERE, "avenor_mail_state.json"),
+    os.environ.get("MAIL_STATE_FILE") or os.path.join(_data_dir(), "avenor_mail_state.json"),
     "avenor_mail_state.json")
 
 OWN_ADDRESSES = {a.lower() for a in (MAIL_FROM, MAIL_SUPPORT, MAIL_SECURITY, MAIL_HELLO,

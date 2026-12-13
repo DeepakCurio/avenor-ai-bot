@@ -63,12 +63,14 @@ and the time left; `/ig reset` clears it.
 
 1. **A residential or mobile proxy** with sticky sessions, one IP dedicated to this account. Match
    the country the account normally logs in from. Datacenter proxies do not work, however cheap.
-2. In Render → Environment:
-   - `IG_PROXY` = `http://user:pass@host:port` (or `socks5h://…`)
-   - `IG_USERNAME`, `IG_PASSWORD`
-   - `IG_ENABLED=true`, `IG_AUTOREPLY=true`
-   - `IG_SESSION_FILE=/var/data/avenor_ig_session.json` **and** a Render Disk mounted at
-     `/var/data` — without a disk the session dies with every deploy
+2. In Render → Environment there are exactly **three** settings, because the switches derive
+   themselves from the credentials:
+   - `IG_USERNAME`, `IG_PASSWORD` — the account. Present = channel on, auto-reply on.
+   - `IG_PROXY` = `http://user:pass@host:port` (or `socks5h://…`) — the one that decides whether
+     this works at all.
+   - Optional: a Render Disk mounted at `/var/data`. The session and the pause state are written
+     there automatically when it exists; without a disk they live next to the code and every
+     deploy logs in again.
 3. Deploy, then watch the log for `instagram: using proxy socks5h://user:***@…`. The password is
    never printed.
 4. First login may still ask for a check — approve it in the app **from the same phone the account

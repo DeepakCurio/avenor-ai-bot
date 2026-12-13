@@ -288,6 +288,29 @@ class ProxyAndFreezeTests(unittest.TestCase):
             self.assertNotIn(ig_dm.PASSWORD, blob)
 
 
+class DerivedSwitchTests(unittest.TestCase):
+    """render.yaml carries secrets only: the switches come from the credentials."""
+
+    def test_switch_follows_the_credentials(self):
+        os.environ.pop("IG_TEST_SWITCH", None)
+        self.assertTrue(ig_dm._auto_switch("IG_TEST_SWITCH", "user", "pw"))
+        self.assertFalse(ig_dm._auto_switch("IG_TEST_SWITCH", "user", ""))
+        self.assertFalse(ig_dm._auto_switch("IG_TEST_SWITCH", "", ""))
+
+    def test_an_explicit_false_wins(self):
+        os.environ["IG_TEST_SWITCH"] = "false"
+        try:
+            self.assertFalse(ig_dm._auto_switch("IG_TEST_SWITCH", "user", "pw"))
+            os.environ["IG_TEST_SWITCH"] = "true"
+            self.assertTrue(ig_dm._auto_switch("IG_TEST_SWITCH", "", ""))
+        finally:
+            os.environ.pop("IG_TEST_SWITCH", None)
+
+    def test_data_dir_prefers_a_mounted_disk(self):
+        self.assertTrue(ig_dm._data_dir())
+        self.assertTrue(os.path.isdir(ig_dm._data_dir()))
+
+
 class StatusTests(unittest.TestCase):
     def test_status_reports_why_it_is_off(self):
         s = ig_dm.status()

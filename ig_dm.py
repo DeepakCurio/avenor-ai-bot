@@ -54,9 +54,38 @@ def _env_int(name: str, default: int, lo: int = 0, hi: int = 10 ** 6) -> int:
         return default
 
 
-# ---- switches ---------------------------------------------------------------------------
-ENABLED = _env_bool("IG_ENABLED", False)
-AUTOREPLY = _env_bool("IG_AUTOREPLY", False)
+def _auto_switch(name: str, *required: str) -> bool:
+    """A channel is ON when its credentials are present, unless the env says otherwise.
+
+    This is the whole point of a switch that is not in render.yaml: nine secrets are already
+    unavoidable, and asking the operator to also flip IG_ENABLED / MAIL_ENABLED by hand is one
+    more thing to forget. Setting the credentials IS the intent. An explicit `false` still wins,
+    and that is the only way to run with credentials configured but the channel idle.
+    """
+    raw = (os.environ.get(name) or "").strip().lower()
+    if raw:
+        return raw not in ("0", "false", "no", "off")
+    return all(bool((r or "").strip()) for r in required)
+
+
+def _data_dir() -> str:
+    """Where the session and state files go.
+
+    /var/data is a mounted Render Disk: persistent, and the only place a redeploy cannot wipe.
+    Detected instead of configured, so a disk that is added later starts working with no env
+    change, and a service without one keeps working next to the code.
+    """
+    d = "/var/data"
+    try:
+        if os.path.isdir(d) and os.access(d, os.W_OK):
+            return d
+    except Exception:  # noqa: BLE001
+        pass
+    return _HERE
+
+
+# ---- account ----------------------------------------------------------------------------
+# Read first: the switches below are derived from it.
 USERNAME = (os.environ.get("IG_USERNAME") or "").strip().lstrip("@")
 PASSWORD = os.environ.get("IG_PASSWORD") or ""
 # A TOTP seed lets a 2FA account log in unattended. Optional; without it a 2FA account simply
@@ -83,10 +112,10 @@ def _usable_path(path: str, fallback_name: str) -> str:
 
 
 SESSION_FILE = _usable_path(
-    os.environ.get("IG_SESSION_FILE") or os.path.join(_HERE, "avenor_ig_session.json"),
+    os.environ.get("IG_SESSION_FILE") or os.path.join(_data_dir(), "avenor_ig_session.json"),
     "avenor_ig_session.json")
 STATE_FILE = _usable_path(
-    os.environ.get("IG_STATE_FILE") or os.path.join(_HERE, "avenor_ig_state.json"),
+    os.environ.get("IG_STATE_FILE") or os.path.join(_data_dir(), "avenor_ig_state.json"),
     "avenor_ig_state.json")
 
 # A residential/mobile proxy. THIS IS THE DIFFERENCE BETWEEN WORKING AND NOT: Instagram
@@ -98,6 +127,10 @@ PROXY = (os.environ.get("IG_PROXY") or "").strip()
 # Escape hatch for someone who knows what they are doing (a home VPS on a residential line
 # does not need it; a cloud host does and will almost certainly be challenged).
 ALLOW_DATACENTER = _env_bool("IG_ALLOW_DATACENTER_LOGIN", False)
+
+# ---- switches: derived, so render.yaml does not need them --------------------------------
+ENABLED = _auto_switch("IG_ENABLED", USERNAME, PASSWORD)
+AUTOREPLY = _auto_switch("IG_AUTOREPLY", USERNAME, PASSWORD)
 
 POLL_S = _env_int("IG_POLL_S", 600, 120, 86400)
 THREADS_SCAN = _env_int("IG_THREADS_SCAN", 10, 1, 40)
