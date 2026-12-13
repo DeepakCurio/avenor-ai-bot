@@ -61,6 +61,8 @@ and the time left; `/ig reset` clears it.
 
 ## 3. Setting it up properly
 
+Buying and wiring the proxy is its own walkthrough: [`IG_PROXY_SETUP.md`](IG_PROXY_SETUP.md).
+
 1. **A residential or mobile proxy** with sticky sessions, one IP dedicated to this account. Match
    the country the account normally logs in from. Datacenter proxies do not work, however cheap.
 2. In Render → Environment there are exactly **three** settings, because the switches derive
