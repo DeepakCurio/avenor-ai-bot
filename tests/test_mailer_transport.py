@@ -227,7 +227,9 @@ class ImapFetchTests(unittest.TestCase):
         finally:
             mailer._imap_connect = old
         self.assertEqual(len(got), 1)
-        self.assertIn(b"Subject: hi", got[0])
+        seq, raw = got[0]
+        self.assertEqual(seq, "1")          # the caller needs the number to flag it later
+        self.assertIn(b"Subject: hi", raw)
         # BODY.PEEK[] means the server, not the bot, decides: nothing is marked read here
         self.assertEqual(fake.stored, [])
 

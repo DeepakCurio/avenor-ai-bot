@@ -16414,13 +16414,15 @@ async def _mail_loop(bot) -> None:
              MAIL.MAIL_POLL_S, "ON" if MAIL.AUTOREPLY else "off")
     await asyncio.sleep(20)                 # let Telegram/Discord finish coming up first
     while True:
+        handled = []
         try:
             raws = await MAIL.fetch_unseen()
-            for raw in raws:
+            for num, raw in raws:
                 msg = MAIL.parse_incoming(raw)
                 mid = msg.get("message_id") or ("sha256:" +
                                                 hashlib.sha256(raw).hexdigest()[:32])
                 if MAIL.already_seen(mid):
+                    handled.append(num)     # dealt with in an earlier cycle: drain it now
                     continue
                 MAIL.mark_seen(mid)
                 # Log the shape of the message, never its text.
@@ -16448,6 +16450,7 @@ async def _mail_loop(bot) -> None:
                         answered = "acknowledged" if ok else ""
                         note = "" if ok else "no reply: " + why
                 MAIL.flush()
+                handled.append(num)
                 # Tell the owner about anything a person should see: the security mailbox,
                 # and anything the bot did not answer.
                 if msg.get("mailbox") == "security" or not answered:
@@ -16458,6 +16461,11 @@ async def _mail_loop(bot) -> None:
                         + (answered or note or "no action"))
         except Exception as e:  # noqa: BLE001
             log.warning("mail: poll failed (%s)", str(e)[:160])
+        finally:
+            # Flag what this cycle dealt with as read on the server. This is the restart-proof
+            # record: the state file is on the app disk (ephemeral on Render), the flag is not.
+            if handled:
+                await MAIL.mark_handled(handled)
         await asyncio.sleep(max(60, MAIL.MAIL_POLL_S))
 
 
