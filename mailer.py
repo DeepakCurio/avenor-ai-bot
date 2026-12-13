@@ -107,6 +107,10 @@ IMAP_PASS = os.environ.get("IMAP_PASS") or ""
 IMAP_MAILBOX = (os.environ.get("IMAP_MAILBOX") or "INBOX").strip()
 IMAP_TIMEOUT = _env_int("IMAP_TIMEOUT", 30, 5, 180)
 MAIL_POLL_S = _env_int("MAIL_POLL_S", 180, 60, 86400)
+# Handled mail is flagged \Seen on the server. That flag is the restart-proof half of "this
+# one was already answered": the state file below lives on the app's own disk, which is
+# ephemeral on Render, but \Seen lives in the mailbox and survives a redeploy.
+MARK_HANDLED = _env_bool("MAIL_MARK_HANDLED", True)
 
 # ---- limits ------------------------------------------------------------------------------
 MAIL_BODY_CHARS = _env_int("MAIL_BODY_CHARS", 6000, 500, 40000)
@@ -606,8 +610,12 @@ def _imap_connect():
 
 
 def _fetch_unseen_sync(limit: int) -> list:
-    """[raw bytes] for up to `limit` unseen messages. BODY.PEEK so nothing is marked read
-    until the bot has actually handled it."""
+    """[(seq, raw bytes)] for up to `limit` unseen messages.
+
+    BODY.PEEK so the fetch itself marks nothing read: the caller decides once it has actually
+    handled the message, and flags it with mark_handled(). Returning the sequence number is
+    what makes that second step possible.
+    """
     srv = _imap_connect()
     out = []
     try:
@@ -622,9 +630,10 @@ def _fetch_unseen_sync(limit: int) -> list:
             typ, msg_data = srv.fetch(num, "(BODY.PEEK[])")
             if typ != "OK":
                 continue
+            seq = num.decode("ascii", "ignore") if isinstance(num, bytes) else str(num)
             for part in msg_data or []:
                 if isinstance(part, tuple) and len(part) > 1 and isinstance(part[1], bytes):
-                    out.append(part[1])
+                    out.append((seq, part[1]))
                     break
     finally:
         try:
@@ -639,7 +648,7 @@ def _fetch_unseen_sync(limit: int) -> list:
 
 
 async def fetch_unseen(limit: int = None) -> list:
-    """Read up to `limit` unseen messages without blocking the event loop."""
+    """Read up to `limit` unseen messages as [(seq, raw bytes)], off the event loop."""
     if not receive_ready():
         return []
     limit = max(1, min(50, int(limit or MAIL_MAX_PER_CYCLE)))
@@ -654,6 +663,62 @@ async def fetch_unseen(limit: int = None) -> list:
         _LAST_ERROR = type(e).__name__ + ": " + str(e)[:140]
         _log.warning("mail: inbox read failed (%s)", _LAST_ERROR)
         return []
+
+
+def _mark_handled_sync(nums) -> int:
+    """Flag the given message numbers \\Seen. -> how many the server accepted."""
+    if not MARK_HANDLED:
+        return 0
+    srv = _imap_connect()
+    done = 0
+    try:
+        typ, _ = srv.select(IMAP_MAILBOX, readonly=False)
+        if typ != "OK":
+            raise RuntimeError("cannot select " + IMAP_MAILBOX)
+        for num in nums:
+            try:
+                typ, _ = srv.store(str(num), "+FLAGS", "(\\Seen)")
+            except Exception as e:  # noqa: BLE001
+                _log.debug("mail: could not flag %s (%s)", num, str(e)[:80])
+                continue
+            if typ == "OK":
+                done += 1
+    finally:
+        try:
+            srv.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            srv.logout()
+        except Exception:  # noqa: BLE001
+            pass
+    return done
+
+
+async def mark_handled(nums) -> int:
+    """Mark already-handled mail \\Seen on the server. -> how many were flagged.
+
+    Why this exists next to the state file: MAIL_STATE_FILE sits on the app's own disk, which
+    is ephemeral on Render, so a redeploy forgets every Message-ID it has answered and the
+    same mail is read, answered and acknowledged again - to a real person. The \\Seen flag is
+    stored by the mail server, so it is the record that survives the restart.
+
+    Best effort on purpose: a mailbox that refuses STORE must never stop the poll loop.
+    """
+    global _LAST_ERROR
+    if not MARK_HANDLED:
+        return 0
+    if isinstance(nums, (str, int)):
+        nums = [nums]
+    nums = [str(n) for n in (nums or []) if str(n).strip()]
+    if not nums:
+        return 0
+    try:
+        return await asyncio.to_thread(_mark_handled_sync, nums)
+    except Exception as e:  # noqa: BLE001
+        _LAST_ERROR = type(e).__name__ + ": " + str(e)[:140]
+        _log.warning("mail: could not mark handled mail as read (%s)", _LAST_ERROR)
+        return 0
 
 
 def ack_text(mailbox: str, subject: str = "") -> str:
