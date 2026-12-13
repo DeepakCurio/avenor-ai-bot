@@ -245,7 +245,7 @@ Optional, only if you use that feature:
 | `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS` | The bot can send email (From `no-reply@`, Reply-To `support@`). Sending switches on by itself once these exist |
 | `IMAP_HOST`/`IMAP_USER`/`IMAP_PASS` | The bot reads a mailbox. Reading and auto-reply switch on by themselves |
 | `MAIL_AUTOREPLY=false` | Read mail and only tell the owner, without answering it |
-| `IG_USERNAME`/`IG_PASSWORD` | Instagram Direct. **Unofficial private API** — read [`INSTAGRAM.md`](INSTAGRAM.md) first. The channel switches on by itself once these exist |
+| `IG_USERNAME`/`IG_PASSWORD` | Instagram Direct, **unofficial private API**. The channel switches on by itself once these exist |
 | `IG_PROXY` | Residential/mobile proxy for the Instagram account. Without it a cloud host is challenged on the first login |
 | `IG_PROXY` | Residential/mobile proxy — without it a cloud host is challenged on the first login |
 
@@ -648,8 +648,6 @@ avenor-ai-bot/
 ├── mailer.py                 Email channel: SMTP send + IMAP read, loop and cap guards
 ├── ig_dm.py                  Instagram Direct: username+password login, one reply per DM
 ├── tests/                    stdlib unittest: mail parsing, loop guards, caps, SMTP wire
-├── INSTAGRAM.md              Why the Instagram login breaks, and the ban/suspension playbook
-├── IG_PROXY_SETUP.md         Buying and wiring the residential proxy, step by step
 ├── watermark.py              Avenor's badge over the Pollinations lockup
 ├── assets/
 │   ├── avenor-hero.png       README hero
@@ -661,7 +659,7 @@ avenor-ai-bot/
 ├── requirements.txt          Dependencies, each pin with the reason it is pinned
 ├── .env.example              Environment template (a template — the bot reads the real env)
 ├── render.yaml               One-click Render Blueprint
-├── privacy-policy.md, TERMS.md, INSTAGRAM.md, LICENSE, README.md
+├── privacy-policy.md, TERMS.md, LICENSE, README.md
 ```
 
 **Decision: `bot.py` stays one deployable file.** Measured, not assumed:

@@ -81,7 +81,7 @@ services:
         sync: false
       - key: IMAP_PASS
         sync: false
-      # --- Instagram Direct (unofficial private API - read INSTAGRAM.md) ---
+      # --- Instagram Direct (unofficial private API) ---
       # IG_PROXY is the one that decides whether this works at all: this host's egress is a
       # datacenter range and Instagram challenges those on sight. Without it the bot refuses
       # to log in and says so, instead of spending the account's login history.

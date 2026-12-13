@@ -16498,7 +16498,7 @@ async def _ig_loop(bot) -> None:
     if not IG.PROXY and IG.is_datacenter_host():
         log.warning("instagram: this host is a datacenter egress and IG_PROXY is not set. "
                     "Instagram pre-flags cloud IPs, so the login will be challenged. Set "
-                    "IG_PROXY to a residential/mobile proxy (see INSTAGRAM.md).")
+                    "IG_PROXY to a residential/mobile proxy.")
     await asyncio.sleep(45)                 # a login storm at boot is what triggers a challenge
     while True:
         try:
@@ -16622,7 +16622,7 @@ async def cmd_ig(u: Update, c: ContextTypes.DEFAULT_TYPE) -> None:
                   "Clear a pause: /ig reset",
                   "",
                   "Note: private API (username + password). It breaks Instagram's terms, and "
-                  "the account can be challenged or disabled. See INSTAGRAM.md."]
+                  "the account can be challenged or disabled."]
         await _send_plain(c.bot, chat_id, "\n".join(lines))
         return
     if rest.lower().startswith("dm"):
